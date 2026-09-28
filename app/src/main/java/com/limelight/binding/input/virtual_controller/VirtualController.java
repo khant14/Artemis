@@ -195,12 +195,33 @@ public class VirtualController {
         }
     }
 
+    // Optional sub-area (e.g. split screen bottom half). 0 = use the full screen.
+    private int areaWidth, areaHeight;
+
+    public void setContainer(FrameLayout layout, int width, int height) {
+        removeElements();
+        frame_layout = layout;
+        areaWidth = width;
+        areaHeight = height;
+        refreshLayout();
+    }
+
+    public boolean hasCustomArea() {
+        return areaWidth > 0 && areaHeight > 0;
+    }
+
+    public int getAreaWidth() {
+        return hasCustomArea() ? areaWidth : context.getResources().getDisplayMetrics().widthPixels;
+    }
+
+    public int getAreaHeight() {
+        return hasCustomArea() ? areaHeight : context.getResources().getDisplayMetrics().heightPixels;
+    }
+
     public void refreshLayout() {
         removeElements();
 
-        DisplayMetrics screen = context.getResources().getDisplayMetrics();
-
-        int buttonSize = (int)(screen.heightPixels*0.06f);
+        int buttonSize = (int)(getAreaHeight()*0.06f);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(buttonSize, buttonSize);
         params.leftMargin = 15;
         params.topMargin = 15;
@@ -209,8 +230,11 @@ public class VirtualController {
         // Start with the default layout
         VirtualControllerConfigurationLoader.createDefaultLayout(this, context);
 
-        // Apply user preferences onto the default layout
-        VirtualControllerConfigurationLoader.loadFromPreferences(this, context);
+        // Apply user preferences onto the default layout. Saved positions are for the full
+        // screen, so they are skipped when the controller is confined to a sub-area.
+        if (!hasCustomArea()) {
+            VirtualControllerConfigurationLoader.loadFromPreferences(this, context);
+        }
     }
 
     public ControllerMode getControllerMode() {

@@ -119,6 +119,17 @@
         <item>neverh265</item>
     </string-array>
 
+    <string-array name="split_screen_names">
+        <item>@string/split_screen_off</item>
+        <item>@string/split_screen_always</item>
+        <item>@string/split_screen_tabletop</item>
+    </string-array>
+    <string-array name="split_screen_values" translatable="false">
+        <item>off</item>
+        <item>always</item>
+        <item>tabletop</item>
+    </string-array>
+
     <string-array name="mtk_latency_tweak_names">
         <item>@string/mtk_tweak_threads</item>
         <item>@string/mtk_tweak_vendor</item>

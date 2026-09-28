@@ -303,6 +303,13 @@
     <string name="mtk_tweak_threads">Boost streaming thread priority (and pin to big cores if enabled)</string>
     <string name="mtk_tweak_vendor">MediaTek only: vendor low-latency keys (also enables RFI)</string>
     <string name="mtk_tweak_oprate">MediaTek only: decoder clock boost (operating rate)</string>
+    <string name="title_split_screen">Split screen (foldables)</string>
+    <string name="summary_split_screen">Show the stream on the top half and the on-screen gamepad/keyboard on the bottom half</string>
+    <string name="split_screen_off">Off</string>
+    <string name="split_screen_always">Always</string>
+    <string name="split_screen_tabletop">When half-folded (tabletop / Flex mode)</string>
+    <string name="title_match_window_resolution">Match current screen resolution</string>
+    <string name="summary_match_window_resolution">Stream at the resolution of the screen in use when the stream starts (cover or inner screen on foldables, top half in split screen)</string>
     <string name="tweak_adpf">Android performance hints (ADPF) for decode/render threads (best on Snapdragon)</string>
     <string name="mtk_tweak_rootboost">Root: pin CPU/DRAM/GPU clocks while streaming (shows clocks in perf overlay)</string>
     <string name="mtk_tweak_touchboost">Keep touch boost active (synthetic taps, uses more battery)</string>

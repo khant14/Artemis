@@ -306,6 +306,8 @@ public class PreferenceConfiguration {
 
     //串流画面顶部居中显示
     public boolean alignDisplayTopCenter;
+    public com.limelight.ui.SplitScreenController.Mode splitScreenMode;
+    public boolean matchWindowResolution;
 
     //触控屏幕灵敏度
     public int touchSensitivityX;
@@ -1035,6 +1037,18 @@ private static int getFramePacingValue(Context context) {
         config.enableFullExDisplay=prefs.getBoolean("checkbox_enable_fullexdisplay",false);
 
         config.alignDisplayTopCenter =prefs.getBoolean("checkbox_enable_view_top_center",false);
+        switch (prefs.getString("list_split_screen", "off")) {
+            case "always":
+                config.splitScreenMode = com.limelight.ui.SplitScreenController.Mode.ALWAYS;
+                break;
+            case "tabletop":
+                config.splitScreenMode = com.limelight.ui.SplitScreenController.Mode.TABLETOP;
+                break;
+            default:
+                config.splitScreenMode = com.limelight.ui.SplitScreenController.Mode.OFF;
+                break;
+        }
+        config.matchWindowResolution = prefs.getBoolean("checkbox_match_window_resolution", false);
 
         config.touchSensitivityX =prefs.getInt(SEEKBAR_TOUCH_SENSITIVITY,100);
 

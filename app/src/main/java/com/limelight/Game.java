@@ -42,6 +42,7 @@ import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.profiles.ProfilesManager;
 import com.limelight.ui.ExternalControllerView;
 import com.limelight.ui.GameGestures;
+import com.limelight.ui.SplitScreenController;
 import com.limelight.ui.StreamContainer;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.ExternalDisplayControlActivity;
@@ -173,6 +174,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     private ControllerHandler controllerHandler;
     private KeyboardTranslator keyboardTranslator;
     private VirtualController virtualController;
+    private SplitScreenController splitScreen;
 
     private KeyBoardController keyBoardController;
 
@@ -435,6 +437,27 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             displayWidth = shouldInvertDecoderResolution ? prefConfig.height : prefConfig.width;
             displayHeight = shouldInvertDecoderResolution ? prefConfig.width : prefConfig.height;
 
+            // Stream at the size of the window we're actually shown in (e.g. cover vs inner screen
+            // on foldables, or the top half in split screen mode)
+            if (prefConfig.matchWindowResolution && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.graphics.Rect bounds = getWindowManager().getCurrentWindowMetrics().getBounds();
+                int w = bounds.width();
+                int h = bounds.height();
+                if (prefConfig.splitScreenMode == SplitScreenController.Mode.ALWAYS) {
+                    h /= 2;
+                }
+                // Encoders require even dimensions
+                w &= ~1;
+                h &= ~1;
+                if (w > 0 && h > 0) {
+                    displayWidth = w;
+                    displayHeight = h;
+                    prefConfig.width = w;
+                    prefConfig.height = h;
+                    LimeLog.info("Matching window resolution: " + w + "x" + h);
+                }
+            }
+
             // Enter landscape unless we're on a square screen
             setPreferredOrientationForActivity();
         }
@@ -473,6 +496,13 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         if(prefConfig.alignDisplayTopCenter){
             FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) streamContainer.getLayoutParams();
             params.gravity = Gravity.CENTER_HORIZONTAL|Gravity.TOP;
+        }
+
+        // Foldable split screen: stream on top, on-screen controls on the bottom
+        if (prefConfig.splitScreenMode != SplitScreenController.Mode.OFF && !onExternelDisplay) {
+            splitScreen = new SplitScreenController(this, (FrameLayout) rootView, streamContainer,
+                    prefConfig.splitScreenMode, this::onControlsAreaChanged);
+            splitScreen.start();
         }
         // Listen for touch events on the background touch view to enable trackpad mode
         // to work on areas outside of the StreamView itself. We use a separate View
@@ -1104,14 +1134,33 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     private void initVirtualController(){
         virtualController = new VirtualController(controllerHandler, (FrameLayout)rootView, this);
-        virtualController.refreshLayout();
+        if (splitScreen != null && splitScreen.isActive()) {
+            virtualController.setContainer(splitScreen.getControlsArea(), splitScreen.getControlsWidth(), splitScreen.getControlsHeight());
+        } else {
+            virtualController.refreshLayout();
+        }
         virtualController.show();
     }
 
     private void initkeyBoardLayoutController(){
         keyBoardLayoutController = new KeyBoardLayoutController((FrameLayout)rootView, this, prefConfig);
-        keyBoardLayoutController.refreshLayout();
+        if (splitScreen != null && splitScreen.isActive()) {
+            keyBoardLayoutController.setContainer(splitScreen.getControlsArea(), splitScreen.getControlsWidth(), splitScreen.getControlsHeight());
+        } else {
+            keyBoardLayoutController.refreshLayout();
+        }
         keyBoardLayoutController.show();
+    }
+
+    // Moves the on-screen gamepad and keyboard into (or out of) the split screen controls area
+    private void onControlsAreaChanged(FrameLayout area, int width, int height) {
+        FrameLayout target = area != null ? area : (FrameLayout) rootView;
+        if (virtualController != null) {
+            virtualController.setContainer(target, width, height);
+        }
+        if (keyBoardLayoutController != null) {
+            keyBoardLayoutController.setContainer(target, width, height);
+        }
     }
 
     //显示隐藏虚拟特殊按键
@@ -1147,6 +1196,12 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     private void setPreferredOrientationForActivity() {
         Display display = getActiveDisplay(Game.this, prefConfig);
+
+        // Split screen needs to follow the device posture (e.g. tabletop with a horizontal fold)
+        if (prefConfig.splitScreenMode != SplitScreenController.Mode.OFF && !onExternelDisplay) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+            return;
+        }
 
         // For semi-square displays, we use more complex logic to determine which orientation to use (if any)
         if (PreferenceConfiguration.isSquarishScreen(display)) {
@@ -1191,6 +1246,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+
+        // Fold/unfold or rotation: re-fit the stream to the new window size
+        streamContainer.requestLayout();
 
         // Set requested orientation for possible new screen size
         setPreferredOrientationForActivity();
@@ -1705,6 +1763,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     @Override
     protected void onDestroy() {
         super.onDestroy();
+
+        if (splitScreen != null) {
+            splitScreen.stop();
+        }
 
         instance = null;
         timerHandler.removeCallbacksAndMessages(null);

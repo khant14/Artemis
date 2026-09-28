@@ -105,6 +105,20 @@
             android:summary="@string/summary_top_center_display"
             android:title="@string/title_top_center_display"
             app:iconSpaceReserved="false" />
+        <ListPreference
+            android:defaultValue="off"
+            android:entries="@array/split_screen_names"
+            android:entryValues="@array/split_screen_values"
+            android:key="list_split_screen"
+            android:summary="@string/summary_split_screen"
+            android:title="@string/title_split_screen"
+            app:iconSpaceReserved="false" />
+        <CheckBoxPreference
+            android:defaultValue="false"
+            android:key="checkbox_match_window_resolution"
+            android:summary="@string/summary_match_window_resolution"
+            android:title="@string/title_match_window_resolution"
+            app:iconSpaceReserved="false" />
 
         <com.limelight.preferences.SeekBarPreference
             android:defaultValue="100"

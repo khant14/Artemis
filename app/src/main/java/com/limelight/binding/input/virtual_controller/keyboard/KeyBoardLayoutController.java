@@ -318,6 +318,17 @@ public class KeyBoardLayoutController {
         }
     }
 
+    // Optional sub-area (e.g. split screen bottom half). 0 = use the full screen.
+    private int areaWidth, areaHeight;
+
+    public void setContainer(FrameLayout layout, int width, int height) {
+        frame_layout.removeView(keyboardView);
+        frame_layout = layout;
+        areaWidth = width;
+        areaHeight = height;
+        refreshLayout();
+    }
+
     public void refreshLayout() {
         frame_layout.removeView(keyboardView);
 
@@ -328,6 +339,10 @@ public class KeyBoardLayoutController {
             height = dip2px(context,prefConfig.onscreenKeyboardHeight);
             widthPreference = prefConfig.onscreenKeyboardWidth;
             width = widthPreference == 1000 ? ViewGroup.LayoutParams.MATCH_PARENT : dip2px(context, widthPreference);
+        } else if (areaWidth > 0 && areaHeight > 0) {
+            // Fill the whole sub-area (split screen)
+            width = areaWidth;
+            height = areaHeight;
         } else {
             DisplayMetrics screen = context.getResources().getDisplayMetrics();
             width = screen.widthPixels;
