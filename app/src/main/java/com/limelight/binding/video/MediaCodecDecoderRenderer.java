@@ -1271,9 +1271,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         if (outIndex >= 0) {
                             if (!nativeThreadsTuned && prefs.mtkTweakThreadPriority) {
                                 // All native streams are running once the first frame is decoded.
-                                // VideoRecv submits decode units directly for direct-submit decoders.
+                                // VideoRecv/VideoDec cover direct-submit decoders; MediaCodec_loop,
+                                // CodecLooper and CCodecWatchdog are the actual framework MediaCodec
+                                // worker threads used by this (async/Codec2) hardware decode path,
+                                // and are where the real decode compute happens.
                                 StreamThreadTuner.tuneNamedThreads(prefs.preferPerformanceCores,
-                                        "VideoRecv", "VideoDec", "InputSend");
+                                        "VideoRecv", "VideoDec", "InputSend",
+                                        "MediaCodec", "CodecLooper", "CCodec", "VideoPing", "Video");
                                 nativeThreadsTuned = true;
                             }
                             // --- flags per gestire le statistiche in modo robusto ---
