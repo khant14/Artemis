@@ -60,6 +60,13 @@ LOCAL_CFLAGS += -O3 -mcpu=cortex-a76
 endif
 endif
 
+# Tune for Snapdragon 8 Elite (Oryon, ARMv8.7-A class)
+ifeq ($(DEVICE_TARGET),sd8elite)
+ifeq ($(TARGET_ARCH_ABI),arm64-v8a)
+LOCAL_CFLAGS += -O3 -march=armv8.2-a+dotprod+fp16
+endif
+endif
+
 LOCAL_LDLIBS := -llog
 
 LOCAL_STATIC_LIBRARIES := libopus libssl libcrypto cpufeatures

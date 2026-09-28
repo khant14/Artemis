@@ -1,4 +1,4 @@
-name: Build G99 APK
+name: Build device APKs
 
 on:
   workflow_dispatch:
@@ -8,6 +8,10 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [ g99, sd8elite ]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,9 +61,9 @@ jobs:
           ARTEMIS_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'android' }}
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon assembleNonRoot_gameRelease -PdeviceTarget=g99 -PbuildNumber=${{ github.run_number }}
+          ./gradlew --no-daemon assembleNonRoot_gameRelease -PdeviceTarget=${{ matrix.target }} -PbuildNumber=${{ github.run_number }}
 
       - uses: actions/upload-artifact@v4
         with:
-          name: artemis-g99-release
+          name: artemis-${{ matrix.target }}-release
           path: app/build/outputs/apk/nonRoot_game/release/*.apk

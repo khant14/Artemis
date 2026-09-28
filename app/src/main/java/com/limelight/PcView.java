@@ -148,6 +148,8 @@ public class PcView extends AppCompatActivity implements AdapterFragmentCallback
         }
 
         // Set default preferences if we've never been run
+        // Apply recommended defaults for known devices (e.g. Helio G99, Snapdragon 8 Elite)
+        PreferenceConfiguration.applyDeviceProfile(this);
         PreferenceManager.setDefaultValues(this, R.xml.preferences, false);
 
         // Set the correct layout for the PC grid

@@ -1,7 +1,10 @@
 apply plugin: 'com.android.application'
 
 // Optional device-tuned build, e.g. ./gradlew assembleNonRoot_gameRelease -PdeviceTarget=g99
+//   g99      - MediaTek Helio G99 (AYANEO Pocket Micro)
+//   sd8elite - Snapdragon 8 Elite (Galaxy Z Fold 7)
 def deviceTarget = project.findProperty('deviceTarget')
+def isDeviceBuild = deviceTarget in ['g99', 'sd8elite']
 
 android {
     ndkVersion "27.0.12077973"
@@ -20,17 +23,16 @@ android {
         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
         ndk.debugSymbolLevel = 'FULL'
 
-        if (deviceTarget == 'g99') {
-            // MediaTek Helio G99 (Cortex-A76 + A55) handhelds such as the AYANEO Pocket Micro
-            applicationIdSuffix ".g99"
-            versionNameSuffix "-g99.${project.findProperty('buildNumber') ?: 'local'}"
+        if (isDeviceBuild) {
+            applicationIdSuffix ".${deviceTarget}"
+            versionNameSuffix "-${deviceTarget}.${project.findProperty('buildNumber') ?: 'local'}"
             if (project.hasProperty('buildNumber')) {
                 // Unique, increasing version code per CI build
                 versionCode = 100000 + (project.findProperty('buildNumber') as Integer)
             }
             externalNativeBuild {
                 ndkBuild {
-                    arguments "DEVICE_TARGET=g99"
+                    arguments "DEVICE_TARGET=${deviceTarget}"
                 }
             }
         }
@@ -186,7 +188,7 @@ android {
         abi {
             enable true
             reset()
-            if (deviceTarget == 'g99') {
+            if (isDeviceBuild) {
                 include "arm64-v8a"
             } else {
                 include "x86", "x86_64", "armeabi-v7a", "arm64-v8a"

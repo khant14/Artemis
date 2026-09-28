@@ -19,6 +19,7 @@ import com.limelight.R;
 import com.limelight.nvstream.av.video.VideoDecoderRenderer;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.PreferenceConfiguration;
+import com.limelight.utils.PerfHintSession;
 import com.limelight.utils.StreamThreadTuner;
 import com.limelight.utils.FsrRenderer;
 import com.limelight.utils.RootClockBoost;
@@ -90,7 +91,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         Long enqNs = enqueueNsByPtsUs.get(presentationTimeUs);
         if (enqNs != null) {
             enqueueNsByPtsUs.delete(presentationTimeUs);
-            long decMs = (System.nanoTime() - enqNs) / 1_000_000L;
+            long decNs = System.nanoTime() - enqNs;
+            PerfHintSession hint = perfHintSession;
+            if (hint != null && decNs > 0) {
+                hint.report(decNs);
+            }
+            long decMs = decNs / 1_000_000L;
             if (decMs >= 0 && decMs < 1000) {
                 activeWindowVideoStats.decoderTimeMs += decMs;
                 if (!USE_FRAME_RENDER_TIME) {
@@ -198,6 +204,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private int numFramesOut;
 
     private int targetFps = 0;
+    private volatile PerfHintSession perfHintSession;
 
     private MediaCodecInfo findAvcDecoder() {
         MediaCodecInfo decoder = MediaCodecHelper.findProbableSafeDecoder("video/avc", MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
@@ -1213,6 +1220,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     StreamThreadTuner.tuneCurrentThread("Renderer", prefs.preferPerformanceCores);
                 }
                 boolean nativeThreadsTuned = false;
+                boolean adpfAttempted = false;
 
                 BufferInfo info = new BufferInfo();
                 long lastOutputNs = System.nanoTime();
@@ -1279,6 +1287,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                         "VideoRecv", "VideoDec", "InputSend",
                                         "MediaCodec", "CodecLooper", "CCodec", "VideoPing", "Video");
                                 nativeThreadsTuned = true;
+                            }
+                            if (perfHintSession == null && prefs.tweakAdpf && !adpfAttempted) {
+                                adpfAttempted = true;
+                                int[] tids = StreamThreadTuner.findThreadIds(android.os.Process.myTid(),
+                                        "VideoRecv", "VideoDec", "MediaCodec", "CodecLooper");
+                                int fps = targetFps > 0 ? targetFps : 60;
+                                perfHintSession = PerfHintSession.create(context, tids, 1_000_000_000L / fps);
                             }
                             // --- flags per gestire le statistiche in modo robusto ---
                             boolean statsUpdated = false;
@@ -1632,6 +1647,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     public void stop() {
         // May be called already, but we'll call it now to be safe
         prepareForStop();
+
+        PerfHintSession hint = perfHintSession;
+        perfHintSession = null;
+        if (hint != null) {
+            hint.close();
+        }
 
         // Wait for the Choreographer looper to shut down (if we have one)
         if (choreographerHandlerThread != null) {

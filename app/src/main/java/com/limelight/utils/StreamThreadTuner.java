@@ -61,6 +61,37 @@ public class StreamThreadTuner {
         }
     }
 
+    // Returns the tids of this process's threads matching the given name prefixes, plus extraTid
+    public static int[] findThreadIds(int extraTid, String... namePrefixes) {
+        java.util.ArrayList<Integer> ids = new java.util.ArrayList<>();
+        ids.add(extraTid);
+        File[] tasks = new File("/proc/self/task").listFiles();
+        if (tasks != null) {
+            for (File task : tasks) {
+                String name = readComm(task);
+                if (name == null) {
+                    continue;
+                }
+                for (String prefix : namePrefixes) {
+                    if (name.startsWith(prefix)) {
+                        try {
+                            int tid = Integer.parseInt(task.getName());
+                            if (!ids.contains(tid)) {
+                                ids.add(tid);
+                            }
+                        } catch (NumberFormatException ignored) {}
+                        break;
+                    }
+                }
+            }
+        }
+        int[] result = new int[ids.size()];
+        for (int i = 0; i < result.length; i++) {
+            result[i] = ids.get(i);
+        }
+        return result;
+    }
+
     private static String readComm(File task) {
         try (BufferedReader reader = new BufferedReader(new FileReader(new File(task, "comm")))) {
             String line = reader.readLine();

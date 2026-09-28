@@ -2,10 +2,12 @@ package com.limelight.preferences;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import androidx.preference.PreferenceManager;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.view.Display;
 
+import com.limelight.LimeLog;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.profiles.ProfilesManager;
 
@@ -378,6 +380,7 @@ public class PreferenceConfiguration {
     public boolean mtkTweakOperatingRate;
     public boolean mtkTweakTouchBoost;
     public boolean mtkTweakRootBoost;
+    public boolean tweakAdpf;
     public boolean fullRange;
     public boolean gamepadMotionSensors;
     public boolean gamepadTouchpadAsMouse;
@@ -718,6 +721,63 @@ private static int getFramePacingValue(Context context) {
                 Build.FINGERPRINT.contains("PPR1.180610.011/4079208_2235.1395");
     }
 
+    private static final String DEVICE_PROFILE_APPLIED_PREF_STRING = "device_profile_applied";
+
+    // Returns a known device profile name for this device, or null
+    public static String detectDeviceProfile() {
+        String soc = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? Build.SOC_MODEL : "";
+        String hw = Build.HARDWARE == null ? "" : Build.HARDWARE.toLowerCase();
+        String model = Build.MODEL == null ? "" : Build.MODEL.toUpperCase();
+
+        // MediaTek Helio G99 (e.g. AYANEO Pocket Micro)
+        if ("MT6789".equalsIgnoreCase(soc) || hw.startsWith("mt6789")) {
+            return "helio_g99";
+        }
+        // Samsung Galaxy Z Fold 7 or any Snapdragon 8 Elite device
+        if (model.startsWith("SM-F966") || "SM8750".equalsIgnoreCase(soc) || soc.toUpperCase().startsWith("SM8750")) {
+            return "snapdragon_8_elite";
+        }
+        return null;
+    }
+
+    // Applies recommended low-latency defaults once per device profile. Later user changes stick.
+    public static void applyDeviceProfile(Context context) {
+        String profile = detectDeviceProfile();
+        if (profile == null) {
+            return;
+        }
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        if (profile.equals(prefs.getString(DEVICE_PROFILE_APPLIED_PREF_STRING, null))) {
+            return;
+        }
+
+        java.util.Set<String> tweaks = new java.util.HashSet<>(prefs.getStringSet(MTK_TWEAKS_PREF_STRING, new java.util.HashSet<String>()));
+        SharedPreferences.Editor editor = prefs.edit();
+        switch (profile) {
+            case "helio_g99":
+                // Measured on AYANEO Pocket Micro: thread pinning + ULL help; 60 Hz panel
+                tweaks.add("threads");
+                editor.putBoolean(PREFER_PERFORMANCE_CORES_PREF_STRING, true)
+                        .putBoolean(ENABLE_ULTRA_LOW_LATENCY_PREF_STRING, true)
+                        .putString(FRAME_PACING_PREF_STRING, "latency")
+                        .putString(FPS_PREF_STRING, "60");
+                break;
+            case "snapdragon_8_elite":
+                // 120 Hz panels, strong ADPF support, Qualcomm vendor low-latency keys via ULL
+                tweaks.add("threads");
+                tweaks.add("adpf");
+                editor.putBoolean(PREFER_PERFORMANCE_CORES_PREF_STRING, true)
+                        .putBoolean(ENABLE_ULTRA_LOW_LATENCY_PREF_STRING, true)
+                        .putString(FRAME_PACING_PREF_STRING, "latency")
+                        .putString(FPS_PREF_STRING, "120");
+                break;
+        }
+        editor.putStringSet(MTK_TWEAKS_PREF_STRING, tweaks)
+                .putString(DEVICE_PROFILE_APPLIED_PREF_STRING, profile)
+                .apply();
+        LimeLog.info("Applied device profile: " + profile);
+    }
+
     public static PreferenceConfiguration readPreferences(Context context) {
         return readPreferences(context, null);
     }
@@ -1030,6 +1090,7 @@ private static int getFramePacingValue(Context context) {
         config.mtkTweakOperatingRate = mtkTweaks.contains("oprate");
         config.mtkTweakTouchBoost = mtkTweaks.contains("touchboost");
         config.mtkTweakRootBoost = mtkTweaks.contains("rootboost");
+        config.tweakAdpf = mtkTweaks.contains("adpf");
         config.fullRange = prefs.getBoolean(FULL_RANGE_PREF_STRING, DEFAULT_FULL_RANGE);
         config.gamepadTouchpadAsMouse = prefs.getBoolean(GAMEPAD_TOUCHPAD_AS_MOUSE_PREF_STRING, DEFAULT_GAMEPAD_TOUCHPAD_AS_MOUSE);
         config.gamepadMotionSensors = prefs.getBoolean(GAMEPAD_MOTION_SENSORS_PREF_STRING, DEFAULT_GAMEPAD_MOTION_SENSORS);

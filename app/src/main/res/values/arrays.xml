@@ -125,6 +125,7 @@
         <item>@string/mtk_tweak_oprate</item>
         <item>@string/mtk_tweak_touchboost</item>
         <item>@string/mtk_tweak_rootboost</item>
+        <item>@string/tweak_adpf</item>
     </string-array>
     <string-array name="mtk_latency_tweak_values" translatable="false">
         <item>threads</item>
@@ -132,6 +133,7 @@
         <item>oprate</item>
         <item>touchboost</item>
         <item>rootboost</item>
+        <item>adpf</item>
     </string-array>
 
     <string-array name="video_frame_pacing_names">
