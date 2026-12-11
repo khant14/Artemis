@@ -188,6 +188,15 @@ android {
                 resValue "string", "app_label_root", "Artemis Perf (Root)"
                 resValue "string", "app_label_game", "Artemis Perf (Game)"
             }
+
+            // Separate install next to an existing Artemis signed with a different key:
+            //   ./gradlew assembleNonRoot_gameRelease -PdeviceTarget=g99 -PsideBySide
+            if (project.hasProperty('sideBySide') && !project.hasProperty('perfTest')) {
+                applicationIdSuffix ".noirfast"
+                resValue "string", "app_label", "Artemis Fast"
+                resValue "string", "app_label_root", "Artemis Fast (Root)"
+                resValue "string", "app_label_game", "Artemis Fast (Game)"
+            }
         }
     }
 
