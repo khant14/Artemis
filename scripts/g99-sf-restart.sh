@@ -1,0 +1,1 @@
+setprop ctl.restart surfaceflinger
