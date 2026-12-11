@@ -67,6 +67,13 @@ LOCAL_CFLAGS += -O3 -march=armv8.2-a+dotprod+fp16
 endif
 endif
 
+# Tune for Snapdragon 8 Gen 2 / QCS8550 (Cortex-X3 + A715/A710 + A510, AYN Thor)
+ifeq ($(DEVICE_TARGET),sd8g2)
+ifeq ($(TARGET_ARCH_ABI),arm64-v8a)
+LOCAL_CFLAGS += -O3 -march=armv8.2-a+dotprod+fp16
+endif
+endif
+
 LOCAL_LDLIBS := -llog
 
 LOCAL_STATIC_LIBRARIES := libopus libssl libcrypto cpufeatures

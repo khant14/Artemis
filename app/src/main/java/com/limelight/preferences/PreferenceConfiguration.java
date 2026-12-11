@@ -735,6 +735,10 @@ private static int getFramePacingValue(Context context) {
         if ("MT6789".equalsIgnoreCase(soc) || hw.startsWith("mt6789")) {
             return "helio_g99";
         }
+        // Snapdragon 8 Gen 2 / QCS8550 (e.g. AYN Thor)
+        if ("QCS8550".equalsIgnoreCase(soc) || "SM8550".equalsIgnoreCase(soc)) {
+            return "snapdragon_8_gen2";
+        }
         // Samsung Galaxy Z Fold 7 or any Snapdragon 8 Elite device
         if (model.startsWith("SM-F966") || "SM8750".equalsIgnoreCase(soc) || soc.toUpperCase().startsWith("SM8750")) {
             return "snapdragon_8_elite";
@@ -764,6 +768,7 @@ private static int getFramePacingValue(Context context) {
                         .putString(FRAME_PACING_PREF_STRING, "latency")
                         .putString(FPS_PREF_STRING, "60");
                 break;
+            case "snapdragon_8_gen2":
             case "snapdragon_8_elite":
                 // 120 Hz panels, strong ADPF support, Qualcomm vendor low-latency keys via ULL
                 tweaks.add("threads");
