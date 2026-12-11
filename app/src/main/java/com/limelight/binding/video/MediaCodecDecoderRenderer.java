@@ -59,7 +59,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     public void setForceTightThresholds(boolean v) { this.forceTightThresholds = v; }
     // Toggle at runtime if needed
     // Decode latency tracking: map PTS(us) -> enqueue time (ns)
-    private final LongSparseArray<Long> enqueueNsByPtsUs = new LongSparseArray<>();
+    private final FrameTimingProbe frameProbe = new FrameTimingProbe(com.limelight.BuildConfig.PERF_PROBE);
+    // Receive time (uptimeMillis) of the frame currently being queued, for receive->display tracking
+    private long pendingReceiveTimeMs;
 
     // When preferLowerDelays=true we use this configurable timeout (µs) for output dequeue.
 // When preferLowerDelays=false we force 0µs (non-blocking, latest-frame rendering).
@@ -88,10 +90,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     // Update stats using real decode time: enqueue->dequeue, instead of uptime - PTS
     private void updateDecodeLatencyStats(long presentationTimeUs) {
-        Long enqNs = enqueueNsByPtsUs.get(presentationTimeUs);
-        if (enqNs != null) {
-            enqueueNsByPtsUs.delete(presentationTimeUs);
-            long decNs = System.nanoTime() - enqNs;
+        long decNs = frameProbe.onDecoded(presentationTimeUs, System.nanoTime());
+        if (decNs >= 0) {
             PerfHintSession hint = perfHintSession;
             if (hint != null && decNs > 0) {
                 hint.report(decNs);
@@ -202,6 +202,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private int numVpsIn;
     private int numFramesIn;
     private int numFramesOut;
+    private int appliedExpGeneration;
 
     private int targetFps = 0;
     private volatile PerfHintSession perfHintSession;
@@ -386,6 +387,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         this.consecutiveCrashCount = consecutiveCrashCount;
         this.glRenderer = glRenderer;
         this.perfListener = perfListener;
+        PerfExperiments.start(activity);
         this.invertResolution = invertResolution;
 
         this.activeWindowVideoStats = new VideoStats();
@@ -465,6 +467,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     public boolean isHevcSupported() {
+        if (PerfExperiments.forceH264) return false;
         return hevcDecoder != null;
     }
 
@@ -615,6 +618,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             }
         }
 
+        for (java.util.Map.Entry<String, Integer> e : PerfExperiments.configKeys.entrySet()) {
+            if (e.getValue() == Integer.MIN_VALUE) format.removeKey(e.getKey()); else format.setInteger(e.getKey(), e.getValue());
+        }
         LimeLog.info("Configuring with format: "+format);
 
         videoDecoder.configure(format, renderTarget, null, 0);
@@ -629,6 +635,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             LimeLog.info("Decoder name: <unavailable>");
         }
 
+
+        if (com.limelight.BuildConfig.PERF_PROBE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                for (String vp : videoDecoder.getSupportedVendorParameters()) {
+                    android.util.Log.i("ArtemisPerf", "vendor param: " + vp);
+                }
+            } catch (Throwable ignored) {}
+        }
 
         configuredFormat = format;
 
@@ -798,6 +812,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                             activeWindowVideoStats.totalTimeMs += delta;
                         }
                     }
+                }
+            }, null);
+        }
+        else if (frameProbe.logEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            videoDecoder.setOnFrameRenderedListener(new MediaCodec.OnFrameRenderedListener() {
+                @Override
+                public void onFrameRendered(MediaCodec mediaCodec, long presentationTimeUs, long renderTimeNanos) {
+                    frameProbe.onRendered(presentationTimeUs, renderTimeNanos);
                 }
             }, null);
         }
@@ -1163,6 +1185,69 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         });
     }
 
+    // Poll interval for the lowest-latency path. Measured on a Helio G99 (Ayaneo Pocket Micro):
+    // a 0.5 ms poll returns decoded frames ~1.2 ms sooner than a long blocking dequeue, for a few
+    // percent of one CPU core.
+    private static final int DIRECT_DEQUEUE_TIMEOUT_US = 500;
+
+    /**
+     * Lowest-latency render step: wait briefly for decoder output, drop any stale frames and
+     * release the newest one for display right away. Never mixes with the Choreographer queue,
+     * so frames can't be shown out of order or held for a vsync.
+     *
+     * @return true if a frame was rendered
+     */
+    private boolean renderLatestFrameDirect(BufferInfo info, int timeoutUs) {
+        try {
+            Integer queued;
+            while ((queued = outputBufferQueue.poll()) != null) {
+                videoDecoder.releaseOutputBuffer(queued, false);
+            }
+
+            int idx = videoDecoder.dequeueOutputBuffer(info, timeoutUs);
+            if (idx >= 0) {
+                int next;
+                while ((next = videoDecoder.dequeueOutputBuffer(info, 0)) >= 0) {
+                    videoDecoder.releaseOutputBuffer(idx, false);
+                    frameProbe.onDropped();
+                    numFramesOut++;
+                    idx = next;
+                }
+                long pts = info.presentationTimeUs;
+                // A "now" timestamp lets SurfaceFlinger latch it at the next opportunity
+                videoDecoder.releaseOutputBuffer(idx, System.nanoTime());
+                numFramesOut++;
+                activeWindowVideoStats.totalFramesRendered++;
+                updateDecodeLatencyStats(pts);
+                return true;
+            } else if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                outputFormat = videoDecoder.getOutputFormat();
+                LimeLog.info("New output format: " + outputFormat);
+            }
+        } catch (IllegalStateException e) {
+            handleDecoderException(e);
+        } finally {
+            doCodecRecoveryIfRequired(CR_FLAG_RENDER_THREAD);
+        }
+        return false;
+    }
+
+    // Runs once on the renderer thread when the first frame is decoded: by then all native
+    // streaming and MediaCodec worker threads exist and can be tuned.
+    private void onFirstFrameDecoded() {
+        if (prefs.mtkTweakThreadPriority) {
+            StreamThreadTuner.tuneNamedThreads(prefs.preferPerformanceCores,
+                    "VideoRecv", "VideoDec", "InputSend",
+                    "MediaCodec", "CodecLooper", "CCodec", "VideoPing", "Video");
+        }
+        if (perfHintSession == null && prefs.tweakAdpf) {
+            int[] tids = StreamThreadTuner.findThreadIds(android.os.Process.myTid(),
+                    "VideoRecv", "VideoDec", "MediaCodec", "CodecLooper");
+            int fps = targetFps > 0 ? targetFps : 60;
+            perfHintSession = PerfHintSession.create(context, tids, 1_000_000_000L / fps);
+        }
+    }
+
     private void startRendererThread()
     {
         rendererThread = new Thread() {
@@ -1220,47 +1305,39 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     StreamThreadTuner.tuneCurrentThread("Renderer", prefs.preferPerformanceCores);
                 }
                 boolean nativeThreadsTuned = false;
-                boolean adpfAttempted = false;
 
                 BufferInfo info = new BufferInfo();
                 long lastOutputNs = System.nanoTime();
                 while (!stopping) {
-                    /* LATEST_ONLY_LOW_LATENCY */
-                    if (!preferLowerDelays) {
-                        try {
-                            android.media.MediaCodec.BufferInfo __tmpInfo = new android.media.MediaCodec.BufferInfo();
-                            int __idx = videoDecoder.dequeueOutputBuffer(__tmpInfo, 0);
-                            int __last = -1;
-                            long __lastPtsUs = -1L;
-
-                            // Drain non-blocking; keep only the newest buffer
-                            while (__idx >= 0) {
-                                if (__last >= 0) {
-                                    try { videoDecoder.releaseOutputBuffer(__last, false); } catch (Throwable ignored) {}
-                                }
-                                __last = __idx;
-                                __lastPtsUs = __tmpInfo.presentationTimeUs;
-                                __idx = videoDecoder.dequeueOutputBuffer(__tmpInfo, 0);
+                    frameProbe.onLoopIteration();
+                    if (appliedExpGeneration != PerfExperiments.generation) {
+                        appliedExpGeneration = PerfExperiments.generation;
+                        java.util.Map<String, Integer> cp = PerfExperiments.codecParams;
+                        if (!cp.isEmpty()) {
+                            try {
+                                android.os.Bundle b = new android.os.Bundle();
+                                for (java.util.Map.Entry<String, Integer> e : cp.entrySet()) b.putInt(e.getKey(), e.getValue());
+                                videoDecoder.setParameters(b);
+                                android.util.Log.i("ArtemisPerf", "setParameters " + cp);
+                            } catch (Throwable t) {
+                                android.util.Log.w("ArtemisPerf", "setParameters failed: " + t);
                             }
-
-                            if (__last >= 0) {
-                                long __nowNs = System.nanoTime();
-                                if (android.os.Build.VERSION.SDK_INT >= 21) {
-                                    releaseWithPolicy(__last, System.nanoTime());} else {
-                                    releaseWithPolicy(__last, System.nanoTime());}
-
-                                // Update decode->present EWMA and decode stats if we have a valid PTS
-                                if (__lastPtsUs >= 0) {
-                                    long __d2pNs = __nowNs - (__lastPtsUs * 1000L);
-                                    ewmaDecodeToPresentNs += EWMA_ALPHA * (__d2pNs - ewmaDecodeToPresentNs);
-                                    try { updateDecodeLatencyStats(__lastPtsUs); } catch (Throwable ignored) {}
-                                }
-
-                                continue; // handled this iteration
-                            }
-                        } catch (Throwable ignored) {}
+                        }
                     }
-                    /* /LATEST_ONLY_LOW_LATENCY */
+                    // Lowest-latency pacing: present each frame the moment it's decoded.
+                    // (PerfExperiments.pace only exists to A/B this on device in perf-test builds.)
+                    final int expPace = PerfExperiments.pace;
+                    final boolean directPresent = expPace >= 0
+                            ? expPace == 3
+                            : prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MIN_LATENCY;
+                    if (directPresent) {
+                        if (renderLatestFrameDirect(info, expPace == 3 ? PerfExperiments.timeoutUs : DIRECT_DEQUEUE_TIMEOUT_US)
+                                && !nativeThreadsTuned) {
+                            nativeThreadsTuned = true;
+                            onFirstFrameDecoded();
+                        }
+                        continue;
+                    }
 
 
                     try {
@@ -1277,23 +1354,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         }
 
                         if (outIndex >= 0) {
-                            if (!nativeThreadsTuned && prefs.mtkTweakThreadPriority) {
-                                // All native streams are running once the first frame is decoded.
-                                // VideoRecv/VideoDec cover direct-submit decoders; MediaCodec_loop,
-                                // CodecLooper and CCodecWatchdog are the actual framework MediaCodec
-                                // worker threads used by this (async/Codec2) hardware decode path,
-                                // and are where the real decode compute happens.
-                                StreamThreadTuner.tuneNamedThreads(prefs.preferPerformanceCores,
-                                        "VideoRecv", "VideoDec", "InputSend",
-                                        "MediaCodec", "CodecLooper", "CCodec", "VideoPing", "Video");
+                            if (!nativeThreadsTuned) {
                                 nativeThreadsTuned = true;
-                            }
-                            if (perfHintSession == null && prefs.tweakAdpf && !adpfAttempted) {
-                                adpfAttempted = true;
-                                int[] tids = StreamThreadTuner.findThreadIds(android.os.Process.myTid(),
-                                        "VideoRecv", "VideoDec", "MediaCodec", "CodecLooper");
-                                int fps = targetFps > 0 ? targetFps : 60;
-                                perfHintSession = PerfHintSession.create(context, tids, 1_000_000_000L / fps);
+                                onFirstFrameDecoded();
                             }
                             // --- flags per gestire le statistiche in modo robusto ---
                             boolean statsUpdated = false;
@@ -1720,12 +1783,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         boolean codecRecovered;
 
         try {
+            // Track enqueue time for this PTS (before queueing so a fast decoder can't beat us)
+            if ((codecFlags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                frameProbe.onQueued(timestampUs, System.nanoTime(), pendingReceiveTimeMs);
+            }
             videoDecoder.queueInputBuffer(nextInputBufferIndex,
                     0, nextInputBuffer.position(),
                     timestampUs, codecFlags);
-
-            // Track enqueue time for this PTS
-            try { enqueueNsByPtsUs.put(timestampUs, System.nanoTime()); } catch (Throwable ignored) {}
 
             // We need a new buffer now
             nextInputBufferIndex = -1;
@@ -1939,6 +2003,18 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     minDecodeTime = decodeTimeMs;
                     minDecodeTimeFullLog = fullLog;
                 }
+            }
+            if (frameProbe.logEnabled) {
+                VideoStatsFps pfps = activeWindowVideoStats.getFps();
+                long prtt = MoonBridge.getEstimatedRttInfo();
+                frameProbe.flushLog(PerfExperiments.describe() + " " + String.format(java.util.Locale.US,
+                        "rxFps=%.1f rendFps=%.1f lost=%d/%d rtt=%d±%d host=%.1f fmt=0x%x %dx%d",
+                        pfps.receivedFps, pfps.renderedFps,
+                        activeWindowVideoStats.framesLost, activeWindowVideoStats.totalFrames,
+                        (int) (prtt >> 32), (int) prtt,
+                        activeWindowVideoStats.framesWithHostProcessingLatency > 0 ?
+                                (float) activeWindowVideoStats.totalHostProcessingLatency / 10 / activeWindowVideoStats.framesWithHostProcessingLatency : -1f,
+                        videoFormat, initialWidth, initialHeight));
             }
             globalVideoStats.add(activeWindowVideoStats);
             lastWindowVideoStats.copy(activeWindowVideoStats);
@@ -2223,6 +2299,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // Copy data from our buffer list into the input buffer
         nextInputBuffer.put(decodeUnitData, 0, decodeUnitLength);
 
+        pendingReceiveTimeMs = receiveTimeMs;
         if (!queueNextInputBuffer(timestampUs, codecFlags)) {
             return MoonBridge.DR_NEED_IDR;
         }

@@ -346,6 +346,15 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     @SuppressLint({"MissingInflatedId", "ClickableViewAccessibility"})
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        if (BuildConfig.PERF_PROBE) {
+            android.os.Bundle ex = getIntent().getExtras();
+            if (ex != null) {
+                // Only what's needed to relaunch this stream from adb via ShortcutTrampoline
+                for (String k : new String[]{EXTRA_PC_UUID, EXTRA_APP_ID, EXTRA_APP_NAME, EXTRA_APP_UUID}) {
+                    android.util.Log.i("ArtemisPerf", "launch extra " + k + "=" + ex.get(k));
+                }
+            }
+        }
         super.onCreate(savedInstanceState);
 
         instance = this;
@@ -727,14 +736,14 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 // Intermediate: more responsive than Balanced but not 0 µs
                 decoderRenderer.setPreferLowerDelays(true);
                 decoderRenderer.setPreferLowerDelaysTimeoutUs(500);  // 0.5 ms
-                prefConfig.framePacing = PreferenceConfiguration.FRAME_PACING_BALANCED;
-                LimeLog.info("PreferLowerDelays: preferLowerDelays=true, timeout=500us, pacing=BALANCED");
+                LimeLog.info("PreferLowerDelays: preferLowerDelays=true, timeout=500us, pacing=" + prefConfig.framePacing);
             } else {
                 // Balanced default
                 decoderRenderer.setPreferLowerDelays(false);
                 decoderRenderer.setPreferLowerDelaysTimeoutUs(2000); // 2 ms
-                prefConfig.framePacing = PreferenceConfiguration.FRAME_PACING_BALANCED;
-                LimeLog.info("Balanced: preferLowerDelays=false, timeout=2000us, pacing=BALANCED");
+                // Keep the user's frame pacing choice ("Prefer lowest latency" by default) instead
+                // of forcing Balanced, which held every frame for the next vsync (~8 ms extra).
+                LimeLog.info("Balanced: preferLowerDelays=false, timeout=2000us, pacing=" + prefConfig.framePacing);
             }
         } catch (Throwable ignored) {}
 
@@ -806,6 +815,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             }
         }
 
+        if (BuildConfig.PERF_PROBE && com.limelight.binding.video.PerfExperiments.warp > 0) {
+            prefConfig.framePacingWarpFactor = com.limelight.binding.video.PerfExperiments.warp;
+        }
         if (prefConfig.framePacingWarpFactor > 0) {
             chosenFrameRate *= prefConfig.framePacingWarpFactor;
         }
@@ -2094,6 +2106,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public boolean handleKeyDown(KeyEvent event) {
+        com.limelight.utils.InputLatencyProbe.onEvent(event);
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
@@ -2185,6 +2198,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public boolean handleKeyUp(KeyEvent event) {
+        com.limelight.utils.InputLatencyProbe.onEvent(event);
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
@@ -2820,6 +2834,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     // Returns true if the event was consumed
     // NB: View is only present if called from a view callback
     public boolean handleMotionEvent(View view, MotionEvent event) {
+        com.limelight.utils.InputLatencyProbe.onEvent(event);
         // Pass through mouse/touch/joystick input if we're not grabbing
         if (!grabbedInput) {
             return false;
