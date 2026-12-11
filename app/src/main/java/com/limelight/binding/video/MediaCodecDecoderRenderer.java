@@ -195,6 +195,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private static final int OUTPUT_BUFFER_QUEUE_LIMIT = 2;
     private long lastRenderedFrameTimeNanos;
     private HandlerThread choreographerHandlerThread;
+    private VsyncTracker vsyncTracker;
+    private long lastSlotTargetNs;
+    private int slotLateStreak;
+    private int slotBumps;
+    private long slotLeadSumNs;
+    private int slotLeadCount;
     private Handler choreographerHandler;
 
     private int numSpsIn;
@@ -1197,7 +1203,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      *
      * @return true if a frame was rendered
      */
-    private boolean renderLatestFrameDirect(BufferInfo info, int timeoutUs) {
+    private boolean renderLatestFrameDirect(BufferInfo info, int timeoutUs, boolean slotted) {
         try {
             Integer queued;
             while ((queued = outputBufferQueue.poll()) != null) {
@@ -1215,7 +1221,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 }
                 long pts = info.presentationTimeUs;
                 // A "now" timestamp lets SurfaceFlinger latch it at the next opportunity
-                videoDecoder.releaseOutputBuffer(idx, System.nanoTime());
+                videoDecoder.releaseOutputBuffer(idx, slotted ? slotRenderTimeNs(System.nanoTime()) : System.nanoTime());
                 numFramesOut++;
                 activeWindowVideoStats.totalFramesRendered++;
                 updateDecodeLatencyStats(pts);
@@ -1230,6 +1236,41 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             doCodecRecoveryIfRequired(CR_FLAG_RENDER_THREAD);
         }
         return false;
+    }
+
+    /**
+     * Gives each frame its own display refresh. Without this, two frames that arrive close
+     * together (network or host jitter) land in the same refresh: one is never shown and the
+     * next refresh repeats a frame, which reads as stutter. A frame that would collide is
+     * scheduled one refresh later instead, so it costs at most one refresh of extra delay.
+     */
+    private long slotRenderTimeNs(long nowNs) {
+        VsyncTracker vt = vsyncTracker;
+        if (vt == null || !vt.ready()) {
+            return nowNs;
+        }
+        long per = vt.periodNs();
+        long natural = vt.earliestPresentNs(nowNs, PerfExperiments.marginUs * 1000L);
+        long target = natural;
+        if (target < lastSlotTargetNs + per / 2) {
+            target = lastSlotTargetNs + per;
+            slotBumps++;
+        }
+        if (target > natural + per / 2) {
+            // Running a refresh behind. Catch up after a while so the delay doesn't stick.
+            int cu = PerfExperiments.catchUp;
+            if (cu > 0 && ++slotLateStreak >= cu) {
+                target = natural;
+                slotLateStreak = 0;
+            }
+        } else {
+            slotLateStreak = 0;
+        }
+        lastSlotTargetNs = target;
+        slotLeadSumNs += target - nowNs;
+        slotLeadCount++;
+        // Half a refresh early: due for the target refresh, but not for the one before it
+        return target - per / 2;
     }
 
     // Runs once on the renderer thread when the first frame is decoded: by then all native
@@ -1328,10 +1369,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     // (PerfExperiments.pace only exists to A/B this on device in perf-test builds.)
                     final int expPace = PerfExperiments.pace;
                     final boolean directPresent = expPace >= 0
-                            ? expPace == 3
+                            ? expPace == 3 || expPace == 4
                             : prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MIN_LATENCY;
                     if (directPresent) {
-                        if (renderLatestFrameDirect(info, expPace == 3 ? PerfExperiments.timeoutUs : DIRECT_DEQUEUE_TIMEOUT_US)
+                        // Vsync slotting is on by default; pace=3 turns it off for A/B tests
+                        if (renderLatestFrameDirect(info, expPace == 3 ? PerfExperiments.timeoutUs : DIRECT_DEQUEUE_TIMEOUT_US,
+                                expPace != 3)
                                 && !nativeThreadsTuned) {
                             nativeThreadsTuned = true;
                             onFirstFrameDecoded();
@@ -1671,6 +1714,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     @Override
     public void start() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            vsyncTracker = new VsyncTracker();
+        }
         startRendererThread();
         startChoreographerThread();
     }
@@ -1710,6 +1756,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     public void stop() {
         // May be called already, but we'll call it now to be safe
         prepareForStop();
+
+        VsyncTracker vt = vsyncTracker;
+        vsyncTracker = null;
+        if (vt != null) {
+            vt.stop();
+        }
 
         PerfHintSession hint = perfHintSession;
         perfHintSession = null;
@@ -2007,7 +2059,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             if (frameProbe.logEnabled) {
                 VideoStatsFps pfps = activeWindowVideoStats.getFps();
                 long prtt = MoonBridge.getEstimatedRttInfo();
-                frameProbe.flushLog(PerfExperiments.describe() + " " + String.format(java.util.Locale.US,
+                int bumps = slotBumps;
+                slotBumps = 0;
+                String lead = slotLeadCount > 0 ? String.format(java.util.Locale.US, "%.1f", slotLeadSumNs / 1e6 / slotLeadCount) : "-";
+                slotLeadSumNs = 0;
+                slotLeadCount = 0;
+                frameProbe.flushLog(PerfExperiments.describe() + " bumps=" + bumps + " lead=" + lead + " " + String.format(java.util.Locale.US,
                         "rxFps=%.1f rendFps=%.1f lost=%d/%d rtt=%d±%d host=%.1f fmt=0x%x %dx%d",
                         pfps.receivedFps, pfps.renderedFps,
                         activeWindowVideoStats.framesLost, activeWindowVideoStats.totalFrames,
