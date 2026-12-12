@@ -769,6 +769,10 @@ private static int getFramePacingValue(Context context) {
                         .putString(FPS_PREF_STRING, "60");
                 break;
             case "snapdragon_8_gen2":
+                // Measured on AYN Thor at 1080p 120 FPS: AV1 low-latency decoder ~2.3 ms (HEVC 2.4,
+                // H.264 2.5); Ultra Low Latency off raises decode to ~6.2 ms
+                editor.putString(VIDEO_FORMAT_PREF_STRING, "forceav1");
+                // fall through
             case "snapdragon_8_elite":
                 // 120 Hz panels, strong ADPF support, Qualcomm vendor low-latency keys via ULL
                 tweaks.add("threads");
