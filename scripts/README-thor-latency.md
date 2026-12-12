@@ -20,3 +20,5 @@ times on Qualcomm):
 
 No root, so SurfaceFlinger timing can't be changed; it is already short (10.3 ms at 120 Hz,
 hardware composition).
+
+Root: the Thor ignores debug.sf.*.sf.duration (SF duration stays 10.33 ms at 120 Hz, likely set by the Qualcomm display extension), and restarting SurfaceFlinger blanks both screens for a long time. Not worth doing.
